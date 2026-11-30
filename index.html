@@ -180,6 +180,23 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   .grid2, .meta { grid-template-columns: 1fr; }
   #detalle { padding: 20px 16px 60px; }
 }
+/* Corte semanal */
+.semana { display: flex; align-items: center; justify-content: center; gap: 14px; margin: 4px 0 18px; }
+.semana .lbl { font-family: var(--serif); font-size: 1.25rem; min-width: 300px; text-align: center; }
+.corte-pag h3 { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 19px; margin-bottom: 6px; }
+.corte-pag h3 small { font-family: var(--sans, inherit); font-size: 0.7rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text-muted); }
+.corte-pag td.num, .corte-pag th.num { text-align: right; white-space: nowrap; }
+.corte-pag tfoot td { font-weight: 600; border-top: 1px solid var(--border); padding-top: 10px; }
+.solo-print { display: none; }
+@media print {
+  @page { size: letter; margin: 14mm; }
+  body { background: #fff !important; }
+  .topbar, .hero, #ms-switch, .no-print, .chips, .toast { display: none !important; }
+  .solo-print { display: block; }
+  main { margin: 0 !important; padding: 0 !important; max-width: none !important; }
+  .panel, .kpi { box-shadow: none !important; break-inside: avoid; }
+  .corte-pag { break-inside: avoid; }
+}
 </style>
 </head>
 <body>
@@ -255,11 +272,12 @@ function tabs() {
   if (tiene('anestesiologo')) { t.push(['mis', 'Mis casos']); t.push(['cobrar', 'Cobrar']); }
   if (tiene('aprobador')) { t.push(['aprobar', 'Por aprobar']); t.push(['todos', 'Todos los casos']); t.push(['equiv', 'Equivalencias']); }
   if (tiene('pagador')) t.push(['pagos', 'Pagos']);
+  if (tiene('aprobador') || tiene('pagador')) t.push(['corte', 'Corte semanal']);
   t.push(['tablero', 'Tablero']);
   return t;
 }
 
-const NOMBRE_VISTA = { mis: 'Mis casos', cobrar: 'Cobrar', aprobar: 'Por aprobar', todos: 'Todos los casos', equiv: 'Equivalencias', pagos: 'Pagos', tablero: 'Tablero' };
+const NOMBRE_VISTA = { mis: 'Mis casos', cobrar: 'Cobrar', aprobar: 'Por aprobar', todos: 'Todos los casos', equiv: 'Equivalencias', pagos: 'Pagos', corte: 'Corte semanal', tablero: 'Tablero' };
 function marco(contenido) {
   $('#app').innerHTML = `<header class="topbar">
     <span class="email">${esc(S.yo.email)}</span><span class="sep">·</span>
@@ -279,7 +297,7 @@ async function irA(v) { S.vista = v; S.filtro = ''; S.sel.clear(); S.selPag = ''
 async function cargarVista() {
   marco('<div class="vacio">Cargando…</div>');
   try {
-    if (['mis', 'aprobar', 'todos', 'cobrar'].includes(S.vista)) S.casos = await api('casos');
+    if (['mis', 'aprobar', 'todos', 'cobrar', 'corte'].includes(S.vista)) S.casos = await api('casos', { limite: 5000 });
     if (S.vista === 'pagos' || S.vista === 'cobrar') S.sols = await api('solicitudes');
     if (S.vista === 'equiv') S.eqs = await api('equivalencias');
     if (S.vista === 'tablero') S.tablero = await api('tablero');
@@ -296,6 +314,7 @@ function pintar() {
   if (v === 'pagos') return vistaPagos();
   if (v === 'equiv') return vistaEquiv();
   if (v === 'tablero') return vistaTablero();
+  if (v === 'corte') return vistaCorte();
 }
 
 /* ---------- Listas de casos ---------- */
@@ -601,6 +620,112 @@ function vistaEquiv() {
 async function guardarEq(sel, nombre) {
   if (!sel.value) return;
   try { S.eqs = await api('guardarEquivalencia', { nombre, concepto: sel.value }); toast('Guardado'); pintar(); } catch (e) { toast(e.message, true); }
+}
+
+/* ---------- Corte semanal ---------- */
+// Semana de lunes a domingo. Por omisión, la semana anterior a la actual (pago de los lunes a semana vencida).
+const MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+const DIAS = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
+const aFecha = s => { const m = String(s || '').match(/(\d{4})-(\d{2})-(\d{2})/); return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null; };
+const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const corta = d => `${DIAS[d.getDay()]} ${d.getDate()} ${MESES[d.getMonth()]}`;
+function lunesDe(d) { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; }
+function semanaCorte() {
+  if (S.corteDesde === undefined) { const l = lunesDe(new Date()); l.setDate(l.getDate() - 7); S.corteDesde = iso(l); }
+  if (!S.corteBase) S.corteBase = 'cirugia';
+  const ini = aFecha(S.corteDesde), fin = new Date(ini); fin.setDate(fin.getDate() + 6);
+  return { ini, fin };
+}
+function moverSemana(n) { const { ini } = semanaCorte(); ini.setDate(ini.getDate() + 7 * n); S.corteDesde = iso(ini); pintar(); }
+function semanaActualMenos(n) { const l = lunesDe(new Date()); l.setDate(l.getDate() - 7 * n); S.corteDesde = iso(l); pintar(); }
+function baseCorte(b) { S.corteBase = b; pintar(); }
+
+function casosCorte() {
+  const { ini, fin } = semanaCorte();
+  const a = iso(ini), b = iso(fin);
+  const campo = S.corteBase === 'aprobacion' ? 'Aprobado_En' : 'Fecha_Cirugia';
+  return S.casos.filter(c => {
+    if (c.Estado === 'Excluido') return false;
+    const f = String(c[campo] || '').slice(0, 10);
+    return f && f >= a && f <= b;
+  }).sort((x, y) => String(x.Fecha_Cirugia).localeCompare(String(y.Fecha_Cirugia)));
+}
+
+const POR_PAGAR = ['Aprobado', 'En_cobro'];
+const SIN_APROBAR = ['Programado', 'Por_confirmar', 'Por_aprobar'];
+
+function vistaCorte() {
+  const { ini, fin } = semanaCorte();
+  const lista = casosCorte();
+  const suma = arr => arr.reduce((t, c) => t + (Number(c.Total) || 0), 0);
+  const porPagar = lista.filter(c => POR_PAGAR.includes(c.Estado));
+  const sinFactura = lista.filter(c => c.Estado === 'Aprobado');
+  const facturado = lista.filter(c => c.Estado === 'En_cobro');
+  const pagado = lista.filter(c => c.Estado === 'Pagado');
+  const pendientes = lista.filter(c => SIN_APROBAR.includes(c.Estado));
+  const grupos = {};
+  lista.filter(c => POR_PAGAR.includes(c.Estado) || c.Estado === 'Pagado').forEach(c => { (grupos[c.Pagador || ''] = grupos[c.Pagador || ''] || []).push(c); });
+  const orden = (S.cat.pagadores || []).map(p => p.id).concat(['']).filter(id => grupos[id]);
+  const titulo = `${corta(ini)} – ${corta(fin)} ${fin.getFullYear()}`;
+  const baseTxt = S.corteBase === 'aprobacion' ? 'aprobados en la semana' : 'operados en la semana';
+  const esPasada = iso(ini) === iso(new Date(lunesDe(new Date()).getTime() - 7 * 864e5));
+
+  const tablaPag = id => {
+    const cs = grupos[id];
+    const p = pagador(id);
+    const pp = cs.filter(c => POR_PAGAR.includes(c.Estado));
+    return `<div class="panel corte-pag">
+      <h3><span>${esc(nombrePag(id))}</span><small>${p && p.rfc ? 'RFC ' + esc(p.rfc) : ''}</small></h3>
+      <table><thead><tr><th>Cirugía</th><th>Paciente</th><th>Procedimiento</th><th>Estado</th><th class="num">Honorario</th></tr></thead><tbody>
+      ${cs.map(c => `<tr onclick="abrirCaso('${c.Caso_ID}')" style="cursor:pointer"><td class="fecha">${esc(String(c.Fecha_Cirugia).slice(0, 10))}<br>${esc(c.Caso_ID)}</td>
+        <td><b>${esc(c.Paciente)}</b><br><span class="fecha">${esc(nombreAnest(c.Anestesiologo_Email))}</span></td>
+        <td class="fecha">${esc(c.Texto_Agenda || '')}</td>
+        <td><span class="estado e-${c.Estado}">${c.Estado === 'Aprobado' ? 'Aprobado · sin factura' : (c.Estado === 'En_cobro' ? 'Facturado · por pagar' : esc(ESTADO_TXT[c.Estado] || c.Estado))}</span>${c.Solicitud_ID ? `<br><span class="fecha">${esc(c.Solicitud_ID)}</span>` : ''}</td>
+        <td class="num">${mx(c.Total)}</td></tr>`).join('')}
+      </tbody><tfoot>
+        <tr><td colspan="4">Por pagar (${pp.length})</td><td class="num">${mx(suma(pp))}</td></tr>
+        ${cs.length > pp.length ? `<tr><td colspan="4" class="fecha" style="font-weight:400">Ya pagado (${cs.length - pp.length})</td><td class="num fecha" style="font-weight:400">${mx(suma(cs) - suma(pp))}</td></tr>` : ''}
+      </tfoot></table></div>`;
+  };
+
+  marco(`<div class="vhead"><div><div class="eyebrow">Pagos de los lunes</div><h1>Corte semanal</h1></div>
+    <div class="fecha">Honorarios de casos ${baseTxt}, agrupados por quién paga</div></div>
+  <div class="solo-print" style="margin-bottom:12px"><b>Honorarios de anestesia · Corte ${esc(titulo)}</b><br><span class="fecha">Casos ${baseTxt} · impreso ${esc(iso(new Date()))}</span></div>
+  <div class="semana no-print">
+    <button class="btn sec" onclick="moverSemana(-1)" aria-label="Semana anterior">‹</button>
+    <div class="lbl">${esc(titulo)}${esPasada ? '<div class="fecha" style="font-family:inherit;font-size:.72rem;letter-spacing:.14em;text-transform:uppercase">Semana pasada · la que se paga hoy</div>' : ''}</div>
+    <button class="btn sec" onclick="moverSemana(1)" aria-label="Semana siguiente">›</button>
+  </div>
+  <div class="chips">${[['cirugia', 'Por fecha de cirugía'], ['aprobacion', 'Por fecha de aprobación']].map(([k, n]) => `<button class="chip ${S.corteBase === k ? 'on' : ''}" onclick="baseCorte('${k}')">${n}</button>`).join('')}</div>
+  <div class="no-print" style="text-align:center;margin:-8px 0 18px"><button class="chip" onclick="semanaActualMenos(1)">Semana pasada</button> <button class="chip" onclick="semanaActualMenos(0)">Esta semana</button></div>
+  <div class="kpis">
+    <div class="kpi"><div class="l">Por pagar</div><div class="v">${mx(suma(porPagar))}</div><div class="fecha">${porPagar.length} casos</div></div>
+    <div class="kpi"><div class="l">Facturado · listo para pagar</div><div class="v">${mx(suma(facturado))}</div><div class="fecha">${facturado.length} casos</div></div>
+    <div class="kpi"><div class="l">Aprobado · falta factura</div><div class="v">${mx(suma(sinFactura))}</div><div class="fecha">${sinFactura.length} casos</div></div>
+    <div class="kpi"><div class="l">Ya pagado</div><div class="v">${mx(suma(pagado))}</div><div class="fecha">${pagado.length} casos</div></div>
+  </div>
+  ${pendientes.length ? `<div class="aviso">${pendientes.length} caso(s) de esta semana todavía no están aprobados (${mx(suma(pendientes))}) y no entran al corte: ${pendientes.map(c => `${esc(String(c.Fecha_Cirugia).slice(5, 10))} ${esc(c.Paciente)} · ${esc(ESTADO_TXT[c.Estado])}`).join('; ')}.</div>` : ''}
+  ${sinFactura.length ? `<div class="aviso no-print">Los casos "Aprobado · sin factura" se pagan cuando el anestesiólogo suba su factura en Cobrar; los "Facturado · por pagar" ya se pueden transferir desde Pagos.</div>` : ''}
+  ${orden.length ? orden.map(tablaPag).join('') : '<div class="vacio">No hay casos aprobados en esta semana.</div>'}
+  <div class="no-print" style="display:flex;gap:10px;justify-content:center;margin-top:8px">
+    <button class="btn" onclick="window.print()">Imprimir / guardar PDF</button>
+    <button class="btn sec" onclick="csvCorte()">Descargar Excel (CSV)</button>
+    ${tiene('pagador') ? `<button class="btn sec" onclick="irA('pagos')">Ir a Pagos</button>` : ''}
+  </div>`);
+}
+
+function csvCorte() {
+  const { ini, fin } = semanaCorte();
+  const filas = [['Pagador', 'RFC pagador', 'Fecha cirugía', 'Caso', 'Paciente', 'Procedimiento', 'Anestesiólogo', 'Estado', 'Solicitud', 'Aprobado en', 'Honorario']];
+  casosCorte().filter(c => POR_PAGAR.includes(c.Estado) || c.Estado === 'Pagado').forEach(c => {
+    const p = pagador(c.Pagador) || {};
+    filas.push([nombrePag(c.Pagador), p.rfc || '', String(c.Fecha_Cirugia).slice(0, 10), c.Caso_ID, c.Paciente, c.Texto_Agenda || '', nombreAnest(c.Anestesiologo_Email), ESTADO_TXT[c.Estado] || c.Estado, c.Solicitud_ID || '', String(c.Aprobado_En || '').slice(0, 16), Number(c.Total) || 0]);
+  });
+  const csv = '﻿' + filas.map(f => f.map(v => { const t = String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; }).join(',')).join('\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = `corte_anestesia_${iso(ini)}_a_${iso(fin)}.csv`;
+  document.body.appendChild(a); a.click(); a.remove();
 }
 
 /* ---------- Tablero ---------- */

@@ -105,7 +105,7 @@ var TABULADOR_SEMILLA = [
   ['G03', 'Genital', 'Labioplastia Genital', 'Labioplastia Genital', 'Procedimiento', ''],
   ['O01', 'Otros', 'Aloplastía', 'Aloplastía', 'Procedimiento', ''],
   ['S01', 'Sedación', 'Sedación (energy devices / procedimiento menor)', 'Sedación', 'Sedacion', 2000],
-  ['NC', 'Sin cargo', 'No genera honorario (botox, hialuronidasa, sueros)', '', 'No_cuenta', 0],
+  ['NC', 'Sin cargo', 'Inyectable / no genera honorario (botox, hialurónico, Radiesse, Sculptra, sueros)', '', 'No_cuenta', 0],
   ['X_ADIC', 'Cargos', 'Procedimiento adicional', 'Procedimiento adicional', 'Cargo', ''],
   ['X_EXT', 'Cargos', 'Anestesia médico externo', 'Anestesia medico adicional', 'Cargo', ''],
   ['X_REINT', 'Cargos', 'Anestesia reintervención', 'Anestesia reintervencion', 'Cargo', ''],
@@ -171,7 +171,9 @@ var EQUIVALENCIAS_SEMILLA = [
   ['Endo Corporal', 'S01', ''], ['Ultherapy cara completa', 'S01', ''],
   ['Ultherapy cara completa y cuello completo', 'S01', ''], ['Ultera cara y cuello', 'S01', ''],
   ['Skin Restructuring Cicatrices de 6-10 cm', 'S01', ''], ['Renewed Skin', 'S01', ''],
-  ['Sculptra', 'S01', ''], ['Facial Fat Grafting', 'S01', 'confirmar'],
+  ['Sculptra', 'NC', 'inyectable'], ['Sculptra con sedación', 'NC', 'inyectable'], ['Radiesse', 'NC', 'inyectable'],
+  ['Radiesse Lido-Relleno', 'NC', 'inyectable'], ['4 viales de Radiesse', 'NC', 'inyectable'], ['AH mentón', 'NC', 'inyectable'],
+  ['Botox Antifaz', 'NC', 'inyectable'], ['Facial Fat Grafting', 'S01', 'confirmar'],
   ['Lipotransferencia a cara', 'S01', 'confirmar'], ['Radiofrecuencia en cornetes', 'S01', ''],
   ['Retiro de quiste', 'S01', ''], ['Retiro de absceso', 'S01', ''], ['Retiro de lipoma', 'S01', ''],
   ['Infiltración de cicatrices', 'S01', ''], ['Rinomodelación', 'S01', 'confirmar'],
@@ -292,9 +294,15 @@ function parsearEvento(ev) {
 }
 
 /** Busca equivalencias. eqs: [{clave, concepto}] con clave normalizada. */
+// Inyectables (regla del Dr. Soto, 1 dic 2026): nunca son procedimiento adicional. Si en el mismo acto hay
+// cirugía o un tratamiento con equipo (Morpheus8, CO2, endolift…), se paga eso y el inyectable no.
+var RX_INYECTABLE = /\b(botox|toxina|dysport|xeomin|hialur\w*|acido hialuronico|ah|relleno\w*|filler|radiesse?|sculptra|profhilo|harmonyca|renneva|bioestimulador\w*|mesoterapia|exosomas?|polinucleotidos?|suero\w*)\b/;
+function esInyectable(texto) { return RX_INYECTABLE.test(norm(texto)); }
+
 function mapearTexto(texto, eqs) {
   var k = norm(texto);
   for (var i = 0; i < eqs.length; i++) if (eqs[i].clave === k) return eqs[i].concepto;
+  if (esInyectable(texto)) return 'NC';
   return '';
 }
 
@@ -330,6 +338,11 @@ function calcular(lineas, tab, f) {
   });
   cuentan.sort(function (a, b) { return b.monto - a.monto; });
   var r = { baseConcepto: '', baseMonto: 0, adicionalesN: 0, adicionalesMonto: 0, externosMonto: 0, vpaMonto: 0, total: 0, sinMapear: sinMapear };
+  // Si en el acto sólo hubo inyectables pero sí hubo sedación o general, se paga la sedación.
+  if (!cuentan.length && sinMapear === 0 && lineas.some(function (l) { return l.activa && l.concepto === 'NC'; }) &&
+      /sedaci|general/i.test(String(f.anestesia || '')) && tab.S01) {
+    cuentan.push({ id: 'S01', monto: Number(tab.S01.monto) });
+  }
   if (cuentan.length) {
     r.baseConcepto = cuentan[0].id;
     r.baseMonto = cuentan[0].monto;
@@ -555,6 +568,27 @@ function completarPagadores() {
   return 'Pagadores completados: ' + n;
 }
 
+/** Aplica la regla de inyectables a los casos abiertos: líneas de agenda con inyectable → Sin cargo, y recalcula. */
+function aplicarReglaInyectables() {
+  var tab = tabulador_();
+  // Nombre del concepto NC y equivalencias de la semilla que falten o estén mal en la hoja.
+  leer_('Tabulador').forEach(function (t) { if (t.Concepto_ID === 'NC') actualizar_('Tabulador', t._fila, { Concepto: TABULADOR_SEMILLA.filter(function (x) { return x[0] === 'NC'; })[0][2] }); });
+  var eqs = equivalencias_(), cambiosEq = 0;
+  eqs.forEach(function (e) { if (esInyectable(e.nombre) && e.concepto !== 'NC') { actualizar_('Equivalencias', e._fila, { Concepto_ID: 'NC', Notas: 'inyectable: no genera honorario' }); cambiosEq++; } });
+  var abiertos = {};
+  leer_('Casos').forEach(function (c) { if (['Programado', 'Por_confirmar', 'Por_aprobar'].indexOf(c.Estado) >= 0) abiertos[c.Caso_ID] = c; });
+  var tocados = {};
+  leer_('Lineas').forEach(function (l) {
+    if (abiertos[l.Caso_ID] && l.Concepto_ID !== 'NC' && esInyectable(l.Texto)) { actualizar_('Lineas', l._fila, { Concepto_ID: 'NC' }); tocados[l.Caso_ID] = true; }
+  });
+  TAB_CACHE = null; tab = tabulador_();
+  var antes = {}, despues = {};
+  Object.keys(abiertos).forEach(function (id) { antes[id] = Number(abiertos[id].Total); despues[id] = recalcular_(id, tab).total; });
+  var cambios = Object.keys(abiertos).filter(function (id) { return antes[id] !== despues[id]; }).map(function (id) { return id + ': ' + antes[id] + ' → ' + despues[id]; });
+  bitacora_('sistema', 'reglaInyectables', '', { equivalencias: cambiosEq, lineas: Object.keys(tocados), cambios: cambios });
+  return 'Equivalencias corregidas: ' + cambiosEq + ' · líneas: ' + Object.keys(tocados).length + ' · montos que cambian: ' + (cambios.join('; ') || 'ninguno');
+}
+
 /** Regresa a su estado los casos que se excluyeron por error como "anteriores al arranque" siendo posteriores. */
 function repararExcluidosPorFecha() {
   var cfg = config_();
@@ -677,7 +711,7 @@ function sincronizar() {
         c.lineas.forEach(function (l) {
           lineasNuevas.push({ Linea_ID: folio_('LIN'), Caso_ID: id, Origen: 'Agenda', Texto: l.texto, Concepto_ID: l.concepto, Activa: 'Sí', Agregado_Por: 'agenda', Agregado_En: ahora_() });
         });
-        var r = calcular(c.lineas.map(function (l) { return { concepto: l.concepto, activa: true }; }), tab, { externos: 0, vpa: vpaCobra, reintervencion: false });
+        var r = calcular(c.lineas.map(function (l) { return { concepto: l.concepto, activa: true }; }), tab, { externos: 0, vpa: vpaCobra, reintervencion: false, anestesia: c.anestesia });
         casosNuevos.push({
           Caso_ID: id, Evento_ID: c.eventoId, VPA_Evento_ID: c.vpaEventoId,
           Fecha_Cirugia: Utilities.formatDate(c.fecha, TZ, 'yyyy-MM-dd HH:mm'), Paciente: c.paciente, COT: c.cot,
@@ -755,7 +789,7 @@ function recalcular_(casoId, tab) {
   var lineas = leer_('Lineas').filter(function (l) { return l.Caso_ID === casoId; }).map(function (l) {
     return { concepto: l.Concepto_ID, activa: l.Activa !== 'No' };
   });
-  var r = calcular(lineas, tab, { externos: caso.Medicos_Externos, vpa: caso.VPA_Cobra === 'Sí', reintervencion: caso.Reintervencion === 'Sí' });
+  var r = calcular(lineas, tab, { externos: caso.Medicos_Externos, vpa: caso.VPA_Cobra === 'Sí', reintervencion: caso.Reintervencion === 'Sí', anestesia: caso.Tipo_Anestesia });
   actualizar_('Casos', caso._fila, {
     Base_Concepto: r.baseConcepto, Base_Monto: r.baseMonto, Adicionales_N: r.adicionalesN,
     Adicionales_Monto: r.adicionalesMonto, Externos_Monto: r.externosMonto, VPA_Monto: r.vpaMonto,
@@ -1199,5 +1233,5 @@ function consultarSAT_(f) {
 
 /* ===================== Para pruebas en node ===================== */
 if (typeof module !== 'undefined') {
-  module.exports = { pagadorDeSede: pagadorDeSede, PAGADORES_SEMILLA: PAGADORES_SEMILLA, norm: norm, parsearEvento: parsearEvento, planearSincronizacion: planearSincronizacion, calcular: calcular, leerCFDI: leerCFDI, buscarEnTextoLibre: buscarEnTextoLibre, TABULADOR_SEMILLA: TABULADOR_SEMILLA, EQUIVALENCIAS_SEMILLA: EQUIVALENCIAS_SEMILLA };
+  module.exports = { esInyectable: esInyectable, mapearTexto: mapearTexto, pagadorDeSede: pagadorDeSede, PAGADORES_SEMILLA: PAGADORES_SEMILLA, norm: norm, parsearEvento: parsearEvento, planearSincronizacion: planearSincronizacion, calcular: calcular, leerCFDI: leerCFDI, buscarEnTextoLibre: buscarEnTextoLibre, TABULADOR_SEMILLA: TABULADOR_SEMILLA, EQUIVALENCIAS_SEMILLA: EQUIVALENCIAS_SEMILLA };
 }

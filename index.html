@@ -180,6 +180,9 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   .grid2, .meta { grid-template-columns: 1fr; }
   #detalle { padding: 20px 16px 60px; }
 }
+.motivos { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; }
+.motivo { font-size: 0.6rem; letter-spacing: 0.08em; text-transform: uppercase; font-weight: 600; padding: 2px 7px; border-radius: 3px; }
+.motivo.ok { background: #e9f1e5; color: var(--success); } .motivo.warn { background: #fbf3e6; color: var(--warn); } .motivo.err { background: #fbe9e7; color: var(--error); }
 /* Corte semanal */
 .semana { display: flex; align-items: center; justify-content: center; gap: 14px; margin: 4px 0 18px; }
 .semana .lbl { font-family: var(--serif); font-size: 1.25rem; min-width: 300px; text-align: center; }
@@ -357,18 +360,42 @@ function vistaMis() {
 }
 
 function vistaAprobar() {
+  const hoy = new Date().toISOString().slice(0, 10);
+  const abiertos = ['Programado', 'Por_confirmar', 'Por_aprobar'];
+  const yaOperado = c => String(c.Fecha_Cirugia).slice(0, 10) < hoy;
   const pend = S.casos.filter(c => c.Estado === 'Por_aprobar');
   const conf = S.casos.filter(c => c.Estado === 'Por_confirmar');
   const sinAsig = conf.filter(c => !c.Anestesiologo_Email);
-  const sinMap = S.casos.filter(c => Number(c.Sin_Mapear) > 0 && ['Por_confirmar', 'Por_aprobar', 'Programado'].includes(c.Estado));
-  const sinPag = S.casos.filter(c => !c.Pagador && ['Por_confirmar', 'Por_aprobar', 'Programado'].includes(c.Estado));
-  if (!S.filtro) S.filtro = 'pend';
-  const mapa = { pend, conf, sinAsig, sinMap, sinPag };
+  const sinMap = S.casos.filter(c => Number(c.Sin_Mapear) > 0 && abiertos.includes(c.Estado));
+  const sinPag = S.casos.filter(c => !c.Pagador && abiertos.includes(c.Estado));
+  const cero = S.casos.filter(c => !(Number(c.Total) > 0) && ['Por_confirmar', 'Por_aprobar'].includes(c.Estado));
+  const atascado = S.casos.filter(c => c.Estado === 'Programado' && yaOperado(c));
+  // Todo lo que necesita una acción tuya o del anestesiólogo, sin duplicados.
+  const ids = new Set([...pend, ...conf, ...sinMap, ...sinPag, ...cero, ...atascado].filter(c => abiertos.includes(c.Estado)).map(c => c.Caso_ID));
+  const todo = S.casos.filter(c => ids.has(c.Caso_ID)).sort((a, b) => String(a.Fecha_Cirugia).localeCompare(String(b.Fecha_Cirugia)));
+  const motivos = c => {
+    const m = [];
+    if (c.Estado === 'Por_aprobar') m.push(['ok', 'Confirmado · listo para aprobar']);
+    if (c.Estado === 'Por_confirmar') {
+      const dias = Math.floor((Date.parse(hoy) - Date.parse(String(c.Fecha_Cirugia).slice(0, 10))) / 864e5);
+      m.push(['warn', !c.Anestesiologo_Email ? 'Sin anestesiólogo' : `Sin confirmar por el anestesiólogo${dias > 0 ? ' · ' + dias + ' día' + (dias === 1 ? '' : 's') : ''}`]);
+    }
+    if (c.Estado === 'Programado' && yaOperado(c)) m.push(['warn', 'Ya pasó la fecha y sigue como programado (¿se movió en la agenda?)']);
+    if (Number(c.Sin_Mapear) > 0) m.push(['err', 'Procedimiento sin clasificar']);
+    if (!c.Pagador) m.push(['err', 'Falta elegir quién paga']);
+    if (!(Number(c.Total) > 0) && c.Estado !== 'Programado') m.push(['err', 'Monto en $0: revisar']);
+    return m;
+  };
+  if (!S.filtro) S.filtro = 'todo';
+  const mapa = { todo, pend, conf, sinAsig, sinMap, sinPag, cero, atascado };
+  const lista = mapa[S.filtro] || [];
+  const fila = c => filaCaso(c, { anest: true }).replace('<div class="pac">', `<div class="motivos">${motivos(c).map(([t, x]) => `<span class="motivo ${t}">${esc(x)}</span>`).join('')}</div><div class="pac">`);
   marco(`<div class="vhead"><div><div class="eyebrow">Aprobación</div><h1>Por aprobar</h1></div>
     <div><button class="btn sec" onclick="sincronizarAhora()">Leer agenda ahora</button>
     <div class="fecha" style="margin-top:6px;text-align:right">Última lectura: ${esc(S.yo.ultimaSinc || '—')}</div></div></div>
-    ${chips([['pend', 'Confirmados por el anestesiólogo'], ['conf', 'Esperando al anestesiólogo'], ['sinAsig', 'Sin anestesiólogo'], ['sinMap', 'Sin clasificar'], ['sinPag', 'Sin pagador']], { pend: pend.length, conf: conf.length, sinAsig: sinAsig.length, sinMap: sinMap.length, sinPag: sinPag.length })}
-    <div class="lista">${(mapa[S.filtro] || []).map(c => filaCaso(c, { anest: true })).join('') || '<div class="vacio">Nada pendiente.</div>'}</div>`);
+    ${chips([['todo', 'Todo lo pendiente'], ['pend', 'Confirmados por el anestesiólogo'], ['conf', 'Esperando al anestesiólogo'], ['sinAsig', 'Sin anestesiólogo'], ['sinMap', 'Sin clasificar'], ['sinPag', 'Sin pagador'], ['cero', 'En $0'], ['atascado', 'Fecha pasada sin actualizar']], { todo: todo.length, pend: pend.length, conf: conf.length, sinAsig: sinAsig.length, sinMap: sinMap.length, sinPag: sinPag.length, cero: cero.length, atascado: atascado.length })}
+    ${S.filtro !== 'todo' && todo.length && !lista.length ? `<div class="aviso">Este filtro está vacío, pero hay ${todo.length} caso(s) pendientes en total. <button class="chip" onclick="S.filtro='todo';pintar()">Ver todo lo pendiente</button></div>` : ''}
+    <div class="lista">${lista.map(fila).join('') || (todo.length ? '' : '<div class="vacio">Nada pendiente: todos los casos ya operados están aprobados.</div>')}</div>`);
 }
 
 function vistaTodos() {

@@ -622,6 +622,15 @@ function eventosAgenda_(cfg) {
   });
 }
 
+/** Fecha yyyy-MM-dd de un valor de la hoja: Sheets entrega Date aunque se haya escrito como texto. */
+function fechaISO_(v) {
+  if (v instanceof Date) {
+    if (typeof Utilities !== 'undefined') return Utilities.formatDate(v, TZ, 'yyyy-MM-dd');
+    var d = new Date(v.getTime() - 6 * 3600e3); return d.toISOString().slice(0, 10);
+  }
+  var m = String(v || '').match(/\d{4}-\d{2}-\d{2}/); return m ? m[0] : '';
+}
+
 /** Id del evento sin la hora: no cambia cuando la cirugía se mueve de fecha en la agenda. */
 function baseEvento(id) { return String(id || '').split('@').slice(0, -1).join('@') || String(id || ''); }
 
@@ -634,8 +643,8 @@ function casosHuerfanos(casos, eventosIds, desdeISO, hastaISO) {
   var exactos = {}; eventosIds.forEach(function (id) { exactos[id] = true; });
   return casos.filter(function (c) {
     if (['Programado', 'Por_confirmar'].indexOf(c.Estado) < 0 || !c.Evento_ID) return false;
-    var f = String(c.Fecha_Cirugia).slice(0, 10);
-    if (f < desdeISO || f > hastaISO) return false;
+    var f = fechaISO_(c.Fecha_Cirugia);
+    if (!f || f < desdeISO || f > hastaISO) return false;
     return !exactos[c.Evento_ID];
   });
 }

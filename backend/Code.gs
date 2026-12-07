@@ -622,6 +622,24 @@ function eventosAgenda_(cfg) {
   });
 }
 
+/** Id del evento sin la hora: no cambia cuando la cirugía se mueve de fecha en la agenda. */
+function baseEvento(id) { return String(id || '').split('@').slice(0, -1).join('@') || String(id || ''); }
+
+/**
+ * Casos abiertos cuyo evento ya no está en la agenda (se borró o se canceló) o quedó viejo porque la
+ * cirugía se movió. Sólo mira casos con fecha dentro de la ventana leída, para no tocar lo que no se vio.
+ * casos: [{Caso_ID, Evento_ID, Fecha_Cirugia, Estado}] · eventosIds: ids completos leídos de la agenda.
+ */
+function casosHuerfanos(casos, eventosIds, desdeISO, hastaISO) {
+  var exactos = {}; eventosIds.forEach(function (id) { exactos[id] = true; });
+  return casos.filter(function (c) {
+    if (['Programado', 'Por_confirmar'].indexOf(c.Estado) < 0 || !c.Evento_ID) return false;
+    var f = String(c.Fecha_Cirugia).slice(0, 10);
+    if (f < desdeISO || f > hastaISO) return false;
+    return !exactos[c.Evento_ID];
+  });
+}
+
 /** Núcleo de la sincronización, independiente de CalendarApp para poder probarlo. */
 function planearSincronizacion(eventos, eqs, cfg, anest, ahora) {
   var excl = new RegExp(cfg.SEDES_EXCLUIDAS || 'angeles|pedregal|hap', 'i');
@@ -684,9 +702,15 @@ function sincronizar() {
     var cfg = config_(), tab = tabulador_(), eqs = equivalencias_();
     cfg._pagadores = leer_('Pagadores');
     var anest = leer_('Anestesiologos');
-    var plan = planearSincronizacion(eventosAgenda_(cfg), eqs, cfg, anest, new Date());
-    var existentes = {};
-    leer_('Casos').forEach(function (c) { existentes[c.Evento_ID] = c; });
+    var eventos = eventosAgenda_(cfg);
+    var idsAgenda = {}; eventos.forEach(function (e) { idsAgenda[e.id] = true; });
+    var plan = planearSincronizacion(eventos, eqs, cfg, anest, new Date());
+    var existentes = {}, porBase = {};
+    var casosTodos = leer_('Casos');
+    casosTodos.forEach(function (c) {
+      existentes[c.Evento_ID] = c;
+      if (['Programado', 'Por_confirmar'].indexOf(c.Estado) >= 0) porBase[baseEvento(c.Evento_ID)] = c;
+    });
     var lineasTodas = leer_('Lineas');
     var nuevos = 0, actualizados = 0;
     if (cfg.FECHA_INICIO) {
@@ -704,6 +728,17 @@ function sincronizar() {
     plan.forEach(function (c) {
       c.lineas.forEach(function (l) { var k = norm(l.texto); vistos[k] = (vistos[k] || 0) + 1; });
       var ex = existentes[c.eventoId];
+      // La cirugía se movió de fecha en la agenda: es el mismo evento, se actualiza el caso en vez de duplicarlo.
+      if (!ex && porBase[baseEvento(c.eventoId)] && !idsAgenda[porBase[baseEvento(c.eventoId)].Evento_ID]) {
+        var mov = porBase[baseEvento(c.eventoId)];
+        var nuevaFecha = Utilities.formatDate(c.fecha, TZ, 'yyyy-MM-dd HH:mm');
+        actualizar_('Casos', mov._fila, { Evento_ID: c.eventoId, Fecha_Cirugia: nuevaFecha, Actualizado_En: ahora_() });
+        bitacora_('agenda', 'moverCaso', mov.Caso_ID, String(mov.Fecha_Cirugia) + ' → ' + nuevaFecha);
+        delete existentes[mov.Evento_ID];
+        mov.Evento_ID = c.eventoId; mov.Fecha_Cirugia = nuevaFecha;
+        existentes[c.eventoId] = mov;
+        ex = mov; actualizados++;
+      }
       if (!ex) {
         if (c.estado === 'Excluido' && /Cancelada|No asisti/.test(c.motivo)) return; // no ensuciar con canceladas nuevas
         var id = folio_('ANE');
@@ -754,6 +789,21 @@ function sincronizar() {
     });
     anexarVarios_('Lineas', lineasNuevas);
     anexarVarios_('Casos', casosNuevos);
+    // Casos cuya cirugía ya no está en la agenda (cancelada/borrada, o el registro viejo de una que se movió).
+    // Protección: si la lectura de la agenda vino vacía o rara, no se toca nada.
+    var desdeISO = Utilities.formatDate(new Date(Date.now() - Number(cfg.DIAS_ATRAS || 90) * 864e5), TZ, 'yyyy-MM-dd');
+    var hastaISO = Utilities.formatDate(new Date(Date.now() + Number(cfg.DIAS_ADELANTE || 30) * 864e5), TZ, 'yyyy-MM-dd');
+    var huerfanos = casosHuerfanos(leer_('Casos'), eventos.map(function (e) { return e.id; }), desdeISO, hastaISO);
+    var sinAgenda = 0;
+    if (eventos.length >= 10 && huerfanos.length <= 15) {
+      huerfanos.forEach(function (h) {
+        actualizar_('Casos', h._fila, { Estado: 'Excluido', Motivo: 'Ya no está en la agenda (cancelada o movida)', Actualizado_En: ahora_() });
+        bitacora_('agenda', 'excluirSinAgenda', h.Caso_ID, String(h.Fecha_Cirugia) + ' · ' + h.Paciente);
+        sinAgenda++;
+      });
+    } else if (huerfanos.length) {
+      bitacora_('agenda', 'alertaSinAgenda', '', 'No se excluyó nada: ' + huerfanos.length + ' casos sin evento y ' + eventos.length + ' eventos leídos');
+    }
     // Contador de uso de cada nombre y alta de nombres nuevos sin mapear en Equivalencias.
     var claves = {};
     eqs.forEach(function (e) { claves[e.clave] = e; });
@@ -774,7 +824,7 @@ function sincronizar() {
     });
     anexarVarios_('Equivalencias', eqNuevas);
     PROP.setProperty('ULTIMA_SINC', ahora_());
-    var res = { nuevos: nuevos, actualizados: actualizados, total: plan.length };
+    var res = { nuevos: nuevos, actualizados: actualizados, sinAgenda: sinAgenda, total: plan.length };
     Logger.log(JSON.stringify(res));
     return res;
   } finally { LOCK_TOMADO = false; lock.releaseLock(); }
@@ -1233,5 +1283,5 @@ function consultarSAT_(f) {
 
 /* ===================== Para pruebas en node ===================== */
 if (typeof module !== 'undefined') {
-  module.exports = { esInyectable: esInyectable, mapearTexto: mapearTexto, pagadorDeSede: pagadorDeSede, PAGADORES_SEMILLA: PAGADORES_SEMILLA, norm: norm, parsearEvento: parsearEvento, planearSincronizacion: planearSincronizacion, calcular: calcular, leerCFDI: leerCFDI, buscarEnTextoLibre: buscarEnTextoLibre, TABULADOR_SEMILLA: TABULADOR_SEMILLA, EQUIVALENCIAS_SEMILLA: EQUIVALENCIAS_SEMILLA };
+  module.exports = { baseEvento: baseEvento, casosHuerfanos: casosHuerfanos, esInyectable: esInyectable, mapearTexto: mapearTexto, pagadorDeSede: pagadorDeSede, PAGADORES_SEMILLA: PAGADORES_SEMILLA, norm: norm, parsearEvento: parsearEvento, planearSincronizacion: planearSincronizacion, calcular: calcular, leerCFDI: leerCFDI, buscarEnTextoLibre: buscarEnTextoLibre, TABULADOR_SEMILLA: TABULADOR_SEMILLA, EQUIVALENCIAS_SEMILLA: EQUIVALENCIAS_SEMILLA };
 }

@@ -189,8 +189,8 @@ var PAGADORES_SEMILLA = [
   ['PF', 'Zorvix · Miguel Soto, persona física', 'MIGUEL ANGEL SOTO MIRANDA', 'SOMM790130NHA', 'zorvix', '', 'Sí', '612 · Personas Físicas con Actividades Empresariales y Profesionales', '04460'],
   // Renasté: cada cirugía la paga la persona moral o la Dra. Damián según convenga fiscalmente, así que
   // no hay regla por sede: el aprobador elige. La Dra. Damián registra los pagos de ambos.
-  ['RENASTE', 'Renasté · CLINICAS RENASTERE (persona moral)', 'CLINICAS RENASTERE', 'CRE220905PV8', '', 'drcarmendamian@gmail.com', 'Sí', '601 · General de Ley Personas Morales', '04460'],
-  ['CARMEN', 'Renasté · Dra. Carmen Damián (persona física)', 'MARIA DEL CARMEN DAMIAN TOVAR', 'DATC790310RL0', '', 'drcarmendamian@gmail.com', 'Sí', '612 · Personas Físicas con Actividades Empresariales y Profesionales', '04460']
+  ['RENASTE', 'Renasté · CLINICAS RENASTERE (persona moral)', 'CLINICAS RENASTERE', 'CRE220905PV8', '', 'dracarmendamian@gmail.com', 'Sí', '601 · General de Ley Personas Morales', '04460'],
+  ['CARMEN', 'Renasté · Dra. Carmen Damián (persona física)', 'MARIA DEL CARMEN DAMIAN TOVAR', 'DATC790310RL0', '', 'dracarmendamian@gmail.com', 'Sí', '612 · Personas Físicas con Actividades Empresariales y Profesionales', '04460']
 ];
 
 /** Pagador que corresponde a una sede ('' si no hay sede o ninguna regla aplica). */

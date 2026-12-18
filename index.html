@@ -347,14 +347,15 @@ function chips(opciones, conteo) {
 function vistaMis() {
   const mios = S.casos.filter(c => String(c.Anestesiologo_Email).toLowerCase() === S.yo.email);
   const libres = S.casos.filter(c => !c.Anestesiologo_Email && c.Estado === 'Por_confirmar');
-  const grupos = { Por_confirmar: [], Por_aprobar: [], Aprobado: [], En_cobro: [], Pagado: [], Programado: [] };
+  const grupos = { Por_confirmar: [], Por_aprobar: [], Aprobado: [], En_cobro: [], Pagado: [], Programado: [], Excluido: [] };
   mios.forEach(c => { if (grupos[c.Estado]) grupos[c.Estado].push(c); });
   const conteo = {}; Object.keys(grupos).forEach(k => conteo[k] = grupos[k].length); conteo.libres = libres.length;
   if (!S.filtro) S.filtro = 'Por_confirmar';
   const lista = S.filtro === 'libres' ? libres : (grupos[S.filtro] || []);
   marco(`<div class="vhead"><div><div class="eyebrow">Anestesiología</div><h1>Mis casos</h1></div>
     <div class="fecha">Los casos se cargan solos de la agenda de cirugías.</div></div>
-    ${chips([['Por_confirmar', 'Por confirmar'], ['Por_aprobar', 'En revisión'], ['Aprobado', 'Aprobados'], ['En_cobro', 'En cobro'], ['Pagado', 'Pagados'], ['Programado', 'Próximos'], ['libres', 'Sin asignar']], conteo)}
+    ${chips([['Por_confirmar', 'Por confirmar'], ['Por_aprobar', 'En revisión'], ['Aprobado', 'Aprobados'], ['En_cobro', 'En cobro'], ['Pagado', 'Pagados'], ['Programado', 'Próximos'], ['Excluido', 'Agenda dice: no vino'], ['libres', 'Sin asignar']], conteo)}
+    ${S.filtro === 'Excluido' ? '<div class="aviso">Recepción las marcó como “no asistió”. Si sí se operaron, ábrelas y toca <b>Sí se operó</b>: vuelven a “Por confirmar” y las revisa el aprobador.</div>' : ''}
     ${S.filtro === 'libres' ? '<div class="aviso">Cirugías de la agenda sin anestesiólogo identificado. Si diste tú la anestesia, ábrela y márcala como tuya.</div>' : ''}
     <div class="lista">${lista.map(c => filaCaso(c)).join('') || '<div class="vacio">Nada por aquí.</div>'}</div>`);
 }
@@ -381,6 +382,8 @@ function vistaAprobar() {
       m.push(['warn', !c.Anestesiologo_Email ? 'Sin anestesiólogo' : `Sin confirmar por el anestesiólogo${dias > 0 ? ' · ' + dias + ' día' + (dias === 1 ? '' : 's') : ''}`]);
     }
     if (c.Estado === 'Programado' && yaOperado(c)) m.push(['warn', 'Ya pasó la fecha y sigue como programado (¿se movió en la agenda?)']);
+    if (c.Realizado_Anest === 'Sí') m.push(['warn', 'Realizada según el anestesiólogo (la agenda decía que no asistió)']);
+    if (c.VPA_Cobra === 'Sí' && c.VPA_Agenda !== 'Sí') m.push(['warn', 'VPA sin registro en la agenda']);
     if (Number(c.Sin_Mapear) > 0) m.push(['err', 'Procedimiento sin clasificar']);
     if (!c.Pagador) m.push(['err', 'Falta elegir quién paga']);
     if (!(Number(c.Total) > 0) && c.Estado !== 'Programado') m.push(['err', 'Monto en $0: revisar']);
@@ -432,6 +435,10 @@ function pintarCaso() {
   }).join('');
   const tag = o => o === 'Agenda' ? '<span class="tag ag">Agenda</span>' : (o === 'Anestesiologo' ? '<span class="tag an">Anestesiólogo</span>' : '<span class="tag ap">Aprobador</span>');
   const base = S.cat.tabulador.find(t => t.id === c.Base_Concepto);
+  const hoyISO = new Date(Date.now() - 6 * 36e5).toISOString().slice(0, 10);
+  const yaPaso = String(c.Fecha_Cirugia).slice(0, 10) <= hoyISO;
+  const declarable = c.Estado === 'Excluido' && /^No asisti|^No se realiz/.test(c.Motivo || '');
+  const puedeDeclarar = (mio || tiene('aprobador')) && yaPaso && (['Programado', 'Por_confirmar'].includes(c.Estado) || declarable);
   const vpaTxt = { 'Sí': 'Realizada según la agenda', 'Sin marcar': 'Hay VPA en la agenda, sin asistencia marcada', 'Sin VPA': 'No hay VPA en la agenda', 'No': 'La paciente no asistió a la VPA' }[c.VPA_Agenda] || c.VPA_Agenda;
 
   $('#detalle').innerHTML = `
@@ -450,6 +457,10 @@ function pintarCaso() {
   </div>
   ${!c.Pagador && c.Estado !== 'Excluido' ? `<div class="aviso err">${/renast/i.test(c.Sede || '') ? 'Cirugía en Renasté: falta decidir si la paga CLINICAS RENASTERE o la Dra. Carmen Damián.' : 'La agenda no dice la sede de esta cirugía.'} ${tiene('aprobador') ? 'Elige arriba quién paga antes de aprobar.' : 'El Dr. Soto indicará quién la paga.'}</div>` : ''}
   ${c.Motivo ? `<div class="aviso">${esc(c.Motivo)}</div>` : ''}
+  ${puedeDeclarar ? `<div class="aviso" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><span style="flex:1;min-width:200px">${declarable ? '<b>La agenda dice que la paciente no asistió.</b> ¿Sí se operó?' : (c.Estado === 'Programado' ? '<b>¿Se realizó esta cirugía?</b>' : '¿Esta cirugía no se realizó?')}</span>
+    ${c.Estado !== 'Por_confirmar' ? `<button class="btn" onclick="declarar(true)">Sí se operó</button>` : ''}
+    ${!declarable ? `<button class="btn sec" onclick="declarar(false)">No se realizó</button>` : ''}</div>` : ''}
+  ${c.Realizado_Anest === 'Sí' && tiene('aprobador') ? '<div class="aviso">El anestesiólogo declaró que esta cirugía sí se realizó.</div>' : ''}
   ${!c.Anestesiologo_Email && tiene('anestesiologo') && c.Estado === 'Por_confirmar' ? `<div class="aviso">Este caso no tiene anestesiólogo en la agenda. <button class="btn" style="margin-left:8px" onclick="accion('reclamar')">Yo di esta anestesia</button></div>` : ''}
 
   <h3 style="font-size:19px;margin-top:8px">Procedimientos</h3>
@@ -465,8 +476,8 @@ function pintarCaso() {
   <div class="controles">
     <div class="ctrl"><div>Médico externo<small>Otro cirujano hizo un procedimiento en el mismo acto (ej. hernia umbilical)</small></div>
       <div class="stepper"><button ${edita ? '' : 'disabled'} onclick="marcar({externos:${Math.max(0, Number(c.Medicos_Externos) - 1)}})">−</button><b>${Number(c.Medicos_Externos) || 0}</b><button ${edita ? '' : 'disabled'} onclick="marcar({externos:${(Number(c.Medicos_Externos) || 0) + 1}})">+</button></div></div>
-    <div class="ctrl"><div>Valoración preanestésica<small>${esc(vpaTxt)}</small></div>
-      <button class="switch ${c.VPA_Cobra === 'Sí' ? 'on' : ''}" ${edita && (aprobEdita || c.VPA_Agenda !== 'Sin VPA') ? '' : 'disabled'} onclick="marcar({vpa:${c.VPA_Cobra === 'Sí' ? 'false' : 'true'}})"></button></div>
+    <div class="ctrl"><div>Valoración preanestésica<small>${esc(vpaTxt)}${c.VPA_Cobra === 'Sí' && c.VPA_Agenda !== 'Sí' ? ' · la marcó el anestesiólogo; la revisa el aprobador' : ''}</small></div>
+      <button class="switch ${c.VPA_Cobra === 'Sí' ? 'on' : ''}" ${edita ? '' : 'disabled'} onclick="marcar({vpa:${c.VPA_Cobra === 'Sí' ? 'false' : 'true'}})"></button></div>
     <div class="ctrl"><div>Reintervención<small>Hematoma o reoperación de una cirugía propia previa. Paga ${mx((S.cat.tabulador.find(t => t.id === 'X_REINT') || {}).monto)} en lugar de la base.</small>
       ${c.Reintervencion === 'Sí' ? `<small>Cirugía original: ${esc(c.Reintervencion_Ref || '—')}</small>` : ''}</div>
       <button class="switch ${c.Reintervencion === 'Sí' ? 'on' : ''}" ${edita ? '' : 'disabled'} onclick="toggleReint()"></button></div>
@@ -513,6 +524,10 @@ function toggleReint() {
 }
 function accion(a) {
   conCaso(async () => { const r = await api(a, { id: idCaso() }); toast({ confirmar: 'Enviado a aprobación', aprobar: 'Aprobado', reclamar: 'Caso asignado a ti', reabrir: 'Caso reabierto' }[a] || 'Listo'); return r; });
+}
+function declarar(realizada) {
+  if (!realizada && !confirm('¿Confirmas que esta cirugía NO se realizó? Se quitará de tus casos por cobrar.')) return;
+  conCaso(async () => { const r = await api('declarar', { id: idCaso(), realizada }); toast(realizada ? 'Listo: ya puedes revisarla y confirmarla' : 'Marcada como no realizada'); return r; });
 }
 function rechazar(excluir) {
   const m = prompt(excluir ? 'Motivo para excluir este caso:' : 'Motivo para regresarlo:');

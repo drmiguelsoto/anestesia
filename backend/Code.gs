@@ -45,7 +45,7 @@ var ESQUEMA = {
     'VPA_Agenda', 'VPA_Cobra', 'Medicos_Externos', 'Reintervencion', 'Reintervencion_Ref',
     'Base_Concepto', 'Base_Monto', 'Adicionales_N', 'Adicionales_Monto', 'Externos_Monto',
     'VPA_Monto', 'Total', 'Sin_Mapear', 'Solicitud_ID', 'Confirmado_En', 'Aprobado_Por',
-    'Aprobado_En', 'Motivo', 'Creado_En', 'Actualizado_En', 'Pagador'],
+    'Aprobado_En', 'Motivo', 'Creado_En', 'Actualizado_En', 'Pagador', 'Realizado_Anest'],
   Lineas: ['Linea_ID', 'Caso_ID', 'Origen', 'Texto', 'Concepto_ID', 'Activa', 'Agregado_Por', 'Agregado_En'],
   Solicitudes: ['Solicitud_ID', 'Anestesiologo_Email', 'Casos', 'Total_Casos', 'UUID', 'RFC_Emisor',
     'RFC_Receptor', 'Total_CFDI', 'Fecha_CFDI', 'Estado_SAT', 'XML_ID', 'PDF_ID', 'Estado',
@@ -770,6 +770,8 @@ function sincronizar() {
         nuevos++;
       } else if (['Programado', 'Por_confirmar'].indexOf(ex.Estado) >= 0) {
         var cambios = { VPA_Agenda: c.vpaAgenda, VPA_Evento_ID: c.vpaEventoId, Actualizado_En: ahora_() };
+        // Lo que declara el anestesiólogo manda sobre la marca de asistencia de la agenda.
+        if (ex.Realizado_Anest === 'Sí' && c.motivo === 'No asistió') { c.estado = c.fecha > new Date() ? 'Programado' : 'Por_confirmar'; c.motivo = ''; }
         if (c.sede && String(c.sede) !== String(ex.Sede)) cambios.Sede = c.sede;
         // El pagador sigue a la sede mientras nadie lo haya fijado a mano.
         if (c.pagador && (!ex.Pagador || (cambios.Sede && String(ex.Pagador) === String(pagadorDeSede(ex.Sede, cfg._pagadores))))) cambios.Pagador = c.pagador;
@@ -798,6 +800,17 @@ function sincronizar() {
     });
     anexarVarios_('Lineas', lineasNuevas);
     anexarVarios_('Casos', casosNuevos);
+    // Cirugía cuya fecha ya pasó pero sigue "Programado" (p. ej. la agenda cambió el texto y ya no se lee):
+    // pasa a Por_confirmar para que el anestesiólogo diga si se hizo o no.
+    var hoyISO = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
+    leer_('Casos').forEach(function (k) {
+      var f = fechaISO_(k.Fecha_Cirugia);
+      if (k.Estado === 'Programado' && f && f < hoyISO) {
+        actualizar_('Casos', k._fila, { Estado: 'Por_confirmar', Actualizado_En: ahora_() });
+        bitacora_('agenda', 'fechaPasada', k.Caso_ID, f + ' · ' + k.Paciente);
+        actualizados++;
+      }
+    });
     // Casos cuya cirugía ya no está en la agenda (cancelada/borrada, o el registro viejo de una que se movió).
     // Protección: si la lectura de la agenda vino vacía o rara, no se toca nada.
     var desdeISO = Utilities.formatDate(new Date(Date.now() - Number(cfg.DIAS_ATRAS || 90) * 864e5), TZ, 'yyyy-MM-dd');
@@ -951,6 +964,11 @@ function puedeVer_(u, c) {
   return tiene_(u, 'anestesiologo') && (String(c.Anestesiologo_Email).toLowerCase() === u.email || !c.Anestesiologo_Email);
 }
 
+/** Excluido sólo por la marca de asistencia de la agenda: el anestesiólogo lo puede reactivar. */
+function declarable_(c) {
+  return c.Estado === 'Excluido' && /^No asisti|^No se realiz/.test(String(c.Motivo || ''));
+}
+
 function editablePorAnest_(u, c) {
   return tiene_(u, 'anestesiologo') && String(c.Anestesiologo_Email).toLowerCase() === u.email && c.Estado === 'Por_confirmar';
 }
@@ -976,7 +994,11 @@ var ACCIONES = {
     var todos = leer_('Casos');
     var vis = todos.filter(function (c) { return puedeVer_(u, c); });
     if (!tiene_(u, 'aprobador') && !tiene_(u, 'pagador')) {
-      vis = vis.filter(function (c) { return c.Estado !== 'Excluido' && (c.Anestesiologo_Email || c.Estado === 'Por_confirmar'); });
+      var limite60 = Utilities.formatDate(new Date(Date.now() - 60 * 864e5), TZ, 'yyyy-MM-dd');
+      vis = vis.filter(function (c) {
+        if (c.Estado === 'Excluido') return declarable_(c) && fechaISO_(c.Fecha_Cirugia) >= limite60 && String(c.Anestesiologo_Email).toLowerCase() === u.email;
+        return c.Anestesiologo_Email || c.Estado === 'Por_confirmar';
+      });
     }
     if (d.estado) vis = vis.filter(function (c) { return c.Estado === d.estado; });
     // Se ordena DESPUÉS de limpio_: Sheets guarda la fecha como Date y String(Date) ordenaría por nombre del día.
@@ -1044,7 +1066,6 @@ var ACCIONES = {
     var cambios = { Actualizado_En: ahora_() };
     if (d.externos !== undefined) cambios.Medicos_Externos = Math.max(0, Math.min(5, parseInt(d.externos, 10) || 0));
     if (d.vpa !== undefined) {
-      if (d.vpa && c.VPA_Agenda === 'Sin VPA' && !esAprob) throw new Error('No hay VPA en la agenda para esta paciente; la tiene que validar el aprobador');
       cambios.VPA_Cobra = d.vpa ? 'Sí' : 'No';
     }
     if (d.reintervencion !== undefined) { cambios.Reintervencion = d.reintervencion ? 'Sí' : 'No'; cambios.Reintervencion_Ref = d.reintervencionRef || ''; }
@@ -1057,6 +1078,27 @@ var ACCIONES = {
     actualizar_('Casos', c._fila, cambios);
     recalcular_(c.Caso_ID);
     bitacora_(u.email, 'marcar', c.Caso_ID, d);
+    return casoConLineas_(obtenerCaso_(d.id));
+  },
+
+  // El anestesiólogo dice si la cirugía se hizo o no, aunque la agenda diga otra cosa (la asistencia la marca recepción).
+  declarar: function (u, d) {
+    var c = obtenerCaso_(d.id);
+    var esAprob = tiene_(u, 'aprobador');
+    var esSuyo = tiene_(u, 'anestesiologo') && String(c.Anestesiologo_Email).toLowerCase() === u.email;
+    if (!esSuyo && !esAprob) throw new Error('Sólo el anestesiólogo del caso puede declararlo');
+    var f = fechaISO_(c.Fecha_Cirugia);
+    if (f > Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd')) throw new Error('La cirugía todavía no ocurre');
+    var abierto = ['Programado', 'Por_confirmar'].indexOf(c.Estado) >= 0;
+    if (d.realizada) {
+      if (!abierto && !(c.Estado === 'Excluido' && declarable_(c))) throw new Error('Este caso no se puede reactivar desde aquí; pídelo al aprobador');
+      var antes = c.Estado === 'Excluido' ? c.Motivo : '';
+      actualizar_('Casos', c._fila, { Estado: 'Por_confirmar', Realizado_Anest: 'Sí', Motivo: antes ? 'Realizada según el anestesiólogo (la agenda decía: ' + antes + ')' : '', Actualizado_En: ahora_() });
+    } else {
+      if (!abierto) throw new Error('Este caso ya no está abierto');
+      actualizar_('Casos', c._fila, { Estado: 'Excluido', Realizado_Anest: 'No', Motivo: 'No se realizó (lo indicó el anestesiólogo)', Actualizado_En: ahora_() });
+    }
+    bitacora_(u.email, 'declarar', c.Caso_ID, d.realizada ? 'realizada' : 'no realizada');
     return casoConLineas_(obtenerCaso_(d.id));
   },
 

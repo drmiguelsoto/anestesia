@@ -288,6 +288,9 @@ function parsearEvento(ev) {
     else if (/\blocal\b/.test(t)) r.anestesia = 'Local';
     else if (/\bgeneral\b/.test(t)) r.anestesia = 'General';
     if (/\bhap\b|angeles|pedregal/.test(t)) r.sede = 'Angeles del Pedregal';
+    // Captura a mano tipo "Paciente: amigdalectomia" en el título y el nombre real en la descripción.
+    var pacDesc = quitarEmojis(campo(ds, ['Paciente'])).trim();
+    if (pacDesc && norm(pacDesc) !== norm(r.paciente)) { r.procTitulo = r.paciente; r.paciente = pacDesc; }
     if (norm(r.texto) === 'vpa' || /^vpa\b/.test(norm(r.texto))) r.tipo = 'vpa';
   }
   return r;
@@ -677,9 +680,17 @@ function planearSincronizacion(eventos, eqs, cfg, anest, ahora) {
       lineas = buscarEnTextoLibre(p.texto, eqs);
       var conAnest = /general|sedaci/i.test(p.anestesia);
       var hayProc = lineas.some(function (l) { return l.concepto && l.concepto !== 'NC'; });
-      if (!conAnest && !hayProc && !motivoExcl) return; // nota de agenda sin procedimiento anestésico: no es caso
+      if (!conAnest && !hayProc && !motivoExcl) {
+        // Antes se descartaba en silencio. Si nombra a un paciente se crea el caso para que alguien lo revise,
+        // salvo que sea un registro extra (p. ej. "Ingreso hospitalario") de una cirugía de ese paciente el mismo día.
+        if (!/paciente/i.test(p.titulo + ' ' + p.texto) || !p.paciente) return;
+        var dia = String(new Date(p.fecha)).slice(0, 15);
+        var duplicado = parsed.some(function (o) { return o !== p && o.tipo === 'estructurado' && norm(o.paciente) === norm(p.paciente) && String(new Date(o.fecha)).slice(0, 15) === dia; });
+        if (duplicado) return;
+        p.revisar = 'Capturada a mano en la agenda sin tipo de anestesia ni procedimiento reconocido: revisar procedimiento y anestesia';
+      }
       if (!lineas.length && /sedaci/i.test(p.anestesia)) lineas.push({ texto: 'Sedación', concepto: 'S01' });
-      if (!lineas.length) lineas.push({ texto: p.texto || p.titulo, concepto: '' });
+      if (!lineas.length) lineas.push({ texto: p.procTitulo || p.texto || p.titulo, concepto: '' });
     }
     // Empatar VPA: misma cotización, o mismo paciente con VPA hasta 30 días antes.
     var fecha = new Date(p.fecha);
@@ -698,7 +709,7 @@ function planearSincronizacion(eventos, eqs, cfg, anest, ahora) {
       sede: p.sede, pagador: pagadorDeSede(p.sede, cfg._pagadores || []), anestesia: p.anestesia, texto: p.texto, origen: p.tipo === 'estructurado' ? 'Agenda' : 'Agenda (texto libre)',
       anestesiologo: email, vpaAgenda: vpa ? (vpa.asistencia || 'Sin marcar') : 'Sin VPA',
       estado: motivoExcl ? 'Excluido' : (fecha > ahora ? 'Programado' : 'Por_confirmar'),
-      motivo: motivoExcl, lineas: lineas
+      motivo: motivoExcl || p.revisar || '', lineas: lineas
     });
   });
   return casos;

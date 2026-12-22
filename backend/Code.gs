@@ -1039,6 +1039,9 @@ var ACCIONES = {
     var tab = tabulador_();
     var t = tab[d.concepto];
     if (!t || (t.tipo !== 'Procedimiento' && t.tipo !== 'Sedacion')) throw new Error('Elige un procedimiento del tabulador');
+    // El mismo procedimiento no se cobra dos veces (p. ej. agregar "Blefaroplastía" cuando la agenda ya la trae).
+    var ya = leer_('Lineas').filter(function (x) { return x.Caso_ID === c.Caso_ID && x.Activa === 'Sí' && x.Concepto_ID === d.concepto; })[0];
+    if (ya) throw new Error('Ya está en el caso: "' + ya.Texto + '". El mismo procedimiento no se cobra dos veces; si fue otro distinto, pídele al aprobador que lo clasifique.');
     anexar_('Lineas', { Linea_ID: folio_('LIN'), Caso_ID: c.Caso_ID, Origen: tiene_(u, 'aprobador') && !editablePorAnest_(u, c) ? 'Aprobador' : 'Anestesiologo', Texto: t.concepto, Concepto_ID: d.concepto, Activa: 'Sí', Agregado_Por: u.email, Agregado_En: ahora_() });
     recalcular_(c.Caso_ID, tab);
     bitacora_(u.email, 'agregarLinea', c.Caso_ID, d.concepto);
